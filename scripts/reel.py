@@ -120,6 +120,10 @@ def main():
         return 0
 
     if a.build or a.test:
+        if a.build and not a.force and (ROOT / "REELS_PAUSED").exists():
+            print("Reels are paused (REELS_PAUSED file). No reel built.")
+            NEXT.unlink(missing_ok=True)
+            return 0
         if a.build and not a.force and P.due_slot(datetime.now(timezone.utc)) is None:
             print("No posting slot is open right now. No reel built.")
             NEXT.unlink(missing_ok=True)
