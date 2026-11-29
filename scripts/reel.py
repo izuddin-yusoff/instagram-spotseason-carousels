@@ -29,7 +29,7 @@ NEXT = REELS / "next.txt"
 ARCHIVE = ROOT / "archive"
 ET = ZoneInfo("America/New_York")
 W, H = 1080, 1920
-STEPS = [2.2, 1.6, 4.2, 2.6]   # seconds each state stays (hook, +tip, +line, +close)
+STEPS = [2.2, 1.8, 4.2, 3.0]   # seconds each state stays (hook, +tip, +line, +close)
 FADE = 0.45
 SPOKEN = ("TRY SAYING", "TRY ASKING", "TRY TEXTING", "TRY WRITING")
 
@@ -82,13 +82,14 @@ def hook_of(c):
     return text.split(":")[0].strip() if ":" in text else text
 
 
-def page(c, tip, state):
-    """One frame. state 1..4 shows progressively more."""
+def page(c, tip, state, only=False):
+    """Text layer for one state (1..4) on a transparent background.
+    With only=True, just that state's new element is visible."""
     e = html.escape
     accent, ink, muted = B.DEEP, B.INK, B.MUTED
     bg = B.BLUSH if BLOOM else B.CREAM
     label_color = getattr(B, "SAGE_DARK", B.DEEP)
-    vis = lambda n: "1" if state >= n else "0"
+    vis = (lambda n: "1" if n == state else "0") if only else (lambda n: "1" if state >= n else "0")
     if BLOOM:
         decor = B.bloom(560, 0.12, "right: -200px; top: 120px") + B.bloom(440, 0.12, "left: -170px; bottom: 260px")
         panel_radius = "60px 60px 60px 16px"
@@ -100,7 +101,7 @@ def page(c, tip, state):
 <link rel="stylesheet" href="{FONT_LINK}">
 <style>
 * {{ box-sizing: border-box; {FONT_STYLE} }}
-html, body {{ margin: 0; width: {W}px; height: {H}px; background: {bg}; overflow: hidden; }}
+html, body {{ margin: 0; width: {W}px; height: {H}px; background: transparent; overflow: hidden; }}
 body {{ position: relative; font-family: {B.SANS}; color: {ink}; }}
 .wrap {{ position: absolute; left: 96px; right: 140px; top: 250px; bottom: 470px; display: flex; flex-direction: column; justify-content: center; }}
 .tag {{ font-size: 32px; font-weight: 700; letter-spacing: 5px; color: {label_color}; }}
@@ -111,16 +112,31 @@ body {{ position: relative; font-family: {B.SANS}; color: {ink}; }}
 .pline {{ margin-top: 18px; font-family: {B.SERIF}; font-weight: 700; font-size: 64px; line-height: 1.24; }}
 .close {{ margin-top: 64px; display: flex; align-items: center; gap: 22px; }}
 .close b {{ font-size: 40px; }} .close span {{ display: block; font-size: 30px; color: {muted}; margin-top: 4px; }}
-</style></head><body>{decor}
+</style></head><body>
 <div class="wrap">
-  <div class="tag">{e(c["label"])}</div>
-  <h1 class="hook">{e(hook_of(c))}</h1>
+  <div style="opacity: {vis(1)}"><div class="tag">{e(c["label"])}</div>
+  <h1 class="hook">{e(hook_of(c))}</h1></div>
   <div class="tip" style="opacity: {vis(2)}">{e(tip["heading"])}</div>
   <div class="panel" style="opacity: {vis(3)}"><div class="plabel">{e(tip.get("panel_label", "TRY THIS"))}</div>
   <div class="pline">{e(tip["panel"])}</div></div>
   <div class="close" style="opacity: {vis(4)}">{B.flower(True)}<div><b>{e(close)}</b><span>{e(B.HANDLE)}</span></div></div>
 </div>
 </body></html>"""
+
+
+def shapes():
+    """Background shapes: (html, size, x, y, kind). Drawn alone, then moved by ffmpeg."""
+    if BLOOM:
+        return [(B.bloom(560, 0.14, "left: 0; top: 0"), 560, 1080 - 360, 120, "spin"),
+                (B.bloom(440, 0.14, "left: 0; top: 0"), 440, -170, 1920 - 260 - 440, "spin-back")]
+    return [(B.circle(B.ROSE, 0.16, 560, "left: 0; top: 0"), 560, 1080 - 340, 140, "drift"),
+            (B.circle(B.AMBER, 0.28, 460, "left: 0; top: 0"), 460, -180, 1920 - 300 - 460, "drift-back")]
+
+
+def shape_page(html_shape, size):
+    return (f'<!doctype html><html><head><meta charset="utf-8"><style>html, body {{ margin: 0; width: {size}px; '
+            f'height: {size}px; background: transparent; overflow: hidden; }} body {{ position: relative; }}</style>'
+            f'</head><body>{html_shape}</body></html>')
 
 
 def chrome():
@@ -130,17 +146,18 @@ def chrome():
     raise P.PublishError("Chrome was not found")
 
 
-def shoot(browser, html_path, png_path):
+def shoot(browser, html_path, png_path, w=W, h=H):
     from PIL import Image
     with tempfile.TemporaryDirectory() as tmp:
         raw = Path(tmp) / "shot.png"
         subprocess.run([browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
-                        "--force-device-scale-factor=1", f"--window-size={W},{H + 250}",
+                        "--force-device-scale-factor=1", f"--window-size={w},{h + 250}",
+                        "--default-background-color=00000000",
                         "--virtual-time-budget=10000", f"--user-data-dir={tmp}/p",
                         f"--screenshot={raw}", html_path.as_uri()],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         with Image.open(raw) as im:
-            im.convert("RGB").crop((0, 0, W, H)).save(png_path)
+            im.convert("RGBA").crop((0, 0, w, h)).save(png_path)
 
 
 def build(key, out):
@@ -148,29 +165,59 @@ def build(key, out):
     c = carousel(cid)
     tip = c["points"][int(n) - 1]
     browser = chrome()
+    bg = B.BLUSH if BLOOM else B.CREAM
+    total = sum(STEPS)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        frames = []
-        for s in range(1, 5):
-            h, p = tmp / f"f{s}.html", tmp / f"f{s}.png"
-            h.write_text(page(c, tip, s), encoding="utf-8")
+        layers = []
+        for st in range(1, 5):
+            h, p = tmp / f"t{st}.html", tmp / f"t{st}.png"
+            h.write_text(page(c, tip, st, only=True), encoding="utf-8")
             shoot(browser, h, p)
-            frames.append(p)
-        inputs, chain, prev, offset = [], [], "0:v", 0.0
-        for i, (f, d) in enumerate(zip(frames, STEPS)):
-            inputs += ["-loop", "1", "-t", f"{d + FADE}", "-i", str(f)]
-        for i in range(1, 4):
-            offset += STEPS[i - 1]
-            chain.append(f"[{prev}][{i}:v]xfade=transition=fade:duration={FADE}:offset={offset:.2f}[x{i}]")
-            prev = f"x{i}"
-        total = sum(STEPS) + FADE
+            layers.append(p)
+        deco = []
+        for i, (shape, size, x, y, kind) in enumerate(shapes()):
+            h, p = tmp / f"s{i}.html", tmp / f"s{i}.png"
+            h.write_text(shape_page(shape, size), encoding="utf-8")
+            shoot(browser, h, p, size, size)
+            deco.append((p, size, x, y, kind))
+
+        inputs = ["-f", "lavfi", "-i", f"color=c={bg}:s={W}x{H}:r=30:d={total}"]
+        for p, *_ in deco:
+            inputs += ["-loop", "1", "-framerate", "30", "-t", f"{total}", "-i", str(p)]
+        for p in layers:
+            inputs += ["-loop", "1", "-framerate", "30", "-t", f"{total}", "-i", str(p)]
+        inputs += ["-f", "lavfi", "-t", f"{total}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+
+        f, last = [], "0:v"
+        for i, (p, size, x, y, kind) in enumerate(deco):
+            idx = 1 + i
+            sign = -1 if kind.endswith("back") else 1
+            if kind.startswith("spin"):   # slow turn, about one full turn a minute, plus a small drift
+                f.append(f"[{idx}:v]format=rgba,rotate=a={sign}*t*2*PI/60:c=none:ow={size}:oh={size}[d{i}]")
+            else:                         # circles: gentle breathing
+                f.append(f"[{idx}:v]format=rgba,scale=w='{size}*(1+0.06*sin(2*PI*t/9))':h=-1:eval=frame[d{i}]")
+            ox = f"{x}+{sign}*36*sin(2*PI*t/13)"
+            oy = f"{y}+{sign}*48*sin(2*PI*t/11+1)"
+            f.append(f"[{last}][d{i}]overlay=x='{ox}':y='{oy}':eval=frame[b{i}]")
+            last = f"b{i}"
+        base = 1 + len(deco)
+        starts = [0.0]
+        for d in STEPS[:-1]:
+            starts.append(starts[-1] + d)
+        for k, t0 in enumerate(starts):
+            fade = f"fade=t=in:st={t0}:d={FADE}:alpha=1" if t0 > 0 else "null"
+            f.append(f"[{base + k}:v]format=rgba,{fade}[l{k}]")
+            f.append(f"[{last}][l{k}]overlay=0:0[o{k}]")
+            last = f"o{k}"
+        f.append(f"[{last}]fps=30,format=yuv420p[v]")
+        audio = base + len(layers)
         out.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + inputs +
-                       ["-f", "lavfi", "-t", f"{total}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-                        "-filter_complex", ";".join(chain) + f";[{prev}]fps=30,format=yuv420p[v]",
-                        "-map", "[v]", "-map", "4:a", "-c:v", "libx264", "-profile:v", "high",
-                        "-preset", "medium", "-crf", "20", "-c:a", "aac", "-b:a", "128k", "-shortest",
-                        "-movflags", "+faststart", str(out)], check=True)
+                       ["-filter_complex", ";".join(f), "-map", "[v]", "-map", f"{audio}:a",
+                        "-t", f"{total}", "-c:v", "libx264", "-profile:v", "high", "-preset", "medium",
+                        "-crf", "20", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)],
+                       check=True)
     return total
 
 
