@@ -102,14 +102,14 @@ def page(c, tip, state):
 * {{ box-sizing: border-box; {FONT_STYLE} }}
 html, body {{ margin: 0; width: {W}px; height: {H}px; background: {bg}; overflow: hidden; }}
 body {{ position: relative; font-family: {B.SANS}; color: {ink}; }}
-.wrap {{ position: absolute; left: 96px; right: 150px; top: 300px; }}
-.tag {{ font-size: 30px; font-weight: 700; letter-spacing: 5px; color: {label_color}; }}
-.hook {{ margin: 26px 0 0; font-family: {B.SERIF}; font-weight: 700; font-size: 92px; line-height: 1.06; letter-spacing: -1px; text-wrap: balance; }}
-.tip {{ margin-top: 70px; font-family: {B.SERIF}; font-weight: 700; font-size: 62px; line-height: 1.12; color: {accent}; text-wrap: balance; }}
+.wrap {{ position: absolute; left: 96px; right: 140px; top: 250px; bottom: 470px; display: flex; flex-direction: column; justify-content: center; }}
+.tag {{ font-size: 32px; font-weight: 700; letter-spacing: 5px; color: {label_color}; }}
+.hook {{ margin: 26px 0 0; font-family: {B.SERIF}; font-weight: 700; font-size: 112px; line-height: 1.04; letter-spacing: -1px; text-wrap: balance; }}
+.tip {{ margin-top: 64px; font-family: {B.SERIF}; font-weight: 700; font-size: 74px; line-height: 1.1; color: {accent}; text-wrap: balance; }}
 .panel {{ margin-top: 44px; background: #FFFFFF; border-radius: {panel_radius}; padding: 44px 52px; }}
 .plabel {{ font-size: 28px; font-weight: 700; letter-spacing: 4px; color: {label_color}; }}
-.pline {{ margin-top: 16px; font-family: {B.SERIF}; font-weight: 700; font-size: 58px; line-height: 1.25; }}
-.close {{ position: absolute; left: 96px; right: 150px; bottom: 470px; display: flex; align-items: center; gap: 22px; }}
+.pline {{ margin-top: 18px; font-family: {B.SERIF}; font-weight: 700; font-size: 64px; line-height: 1.24; }}
+.close {{ margin-top: 64px; display: flex; align-items: center; gap: 22px; }}
 .close b {{ font-size: 40px; }} .close span {{ display: block; font-size: 30px; color: {muted}; margin-top: 4px; }}
 </style></head><body>{decor}
 <div class="wrap">
@@ -118,8 +118,8 @@ body {{ position: relative; font-family: {B.SANS}; color: {ink}; }}
   <div class="tip" style="opacity: {vis(2)}">{e(tip["heading"])}</div>
   <div class="panel" style="opacity: {vis(3)}"><div class="plabel">{e(tip.get("panel_label", "TRY THIS"))}</div>
   <div class="pline">{e(tip["panel"])}</div></div>
+  <div class="close" style="opacity: {vis(4)}">{B.flower(True)}<div><b>{e(close)}</b><span>{e(B.HANDLE)}</span></div></div>
 </div>
-<div class="close" style="opacity: {vis(4)}">{B.flower(True)}<div><b>{e(close)}</b><span>{e(B.HANDLE)}</span></div></div>
 </body></html>"""
 
 
