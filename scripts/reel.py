@@ -94,7 +94,7 @@ def page(c, tip, state, only=False):
         decor = B.bloom(560, 0.12, "right: -200px; top: 120px") + B.bloom(440, 0.12, "left: -170px; bottom: 260px")
         panel_radius = "60px 60px 60px 16px"
     else:
-        decor = B.circle(B.ROSE, 0.16, 560, "right: -220px; top: 140px") + B.circle(B.AMBER, 0.28, 460, "left: -180px; bottom: 300px")
+        decor = B.circle(B.ROSE, 0.22, 560, "right: -220px; top: 140px") + B.circle(B.AMBER, 0.34, 460, "left: -180px; bottom: 300px")
         panel_radius = "32px"
     close = c.get("close", {}).get("save") or "More at the link in bio."
     return f"""<!doctype html><html><head><meta charset="utf-8">
@@ -127,10 +127,10 @@ body {{ position: relative; font-family: {B.SANS}; color: {ink}; }}
 def shapes():
     """Background shapes: (html, size, x, y, kind). Drawn alone, then moved by ffmpeg."""
     if BLOOM:
-        return [(B.bloom(560, 0.14, "left: 0; top: 0"), 560, 1080 - 360, 120, "spin"),
-                (B.bloom(440, 0.14, "left: 0; top: 0"), 440, -170, 1920 - 260 - 440, "spin-back")]
-    return [(B.circle(B.ROSE, 0.16, 560, "left: 0; top: 0"), 560, 1080 - 340, 140, "drift"),
-            (B.circle(B.AMBER, 0.28, 460, "left: 0; top: 0"), 460, -180, 1920 - 300 - 460, "drift-back")]
+        return [(B.bloom(560, 0.20, "left: 0; top: 0"), 560, 1080 - 360, 120, "spin"),
+                (B.bloom(440, 0.20, "left: 0; top: 0"), 440, -170, 1920 - 260 - 440, "spin-back")]
+    return [(B.circle(B.ROSE, 0.22, 560, "left: 0; top: 0"), 560, 1080 - 340, 140, "drift"),
+            (B.circle(B.AMBER, 0.34, 460, "left: 0; top: 0"), 460, -180, 1920 - 300 - 460, "drift-back")]
 
 
 def shape_page(html_shape, size):
@@ -207,11 +207,11 @@ def build(key, out):
             canvas = Image.new("RGBA", (W, H), bg_rgb + (255,))
             for im, size, x, y, kind in shape_imgs:
                 sign = -1 if kind.endswith("back") else 1
-                angle = sign * t * 2 * math.pi / 60 if kind.startswith("spin") else 0.0
-                scale = 1.0 if kind.startswith("spin") else 1 + 0.06 * math.sin(2 * math.pi * t / 9)
-                cx_out = x + size / 2 + sign * 36 * math.sin(2 * math.pi * t / 13)
-                cy_out = y + size / 2 + sign * 48 * math.sin(2 * math.pi * t / 11 + 1)
-                box = int(size * 1.5) + 4                    # area the moved shape can cover
+                angle = sign * t * 2 * math.pi / 24 if kind.startswith("spin") else 0.0
+                scale = (1 + 0.05 * math.sin(2 * math.pi * t / 7)) if kind.startswith("spin") else 1 + 0.12 * math.sin(2 * math.pi * t / 6)
+                cx_out = x + size / 2 + sign * 90 * math.sin(2 * math.pi * t / 9)
+                cy_out = y + size / 2 + sign * 120 * math.sin(2 * math.pi * t / 8 + 1)
+                box = int(size * 1.6) + 4                    # area the moved shape can cover
                 ox, oy = int(math.floor(cx_out - box / 2)), int(math.floor(cy_out - box / 2))
                 lx, ly = cx_out - ox, cy_out - oy           # shape centre inside that area (fractional)
                 ca, sa = math.cos(angle), math.sin(angle)
