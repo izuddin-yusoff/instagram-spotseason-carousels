@@ -34,7 +34,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -69,6 +69,7 @@ jobs:
         env:
           MODE: ${{ github.event.inputs.mode }}
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
           pip install --quiet pillow
           if [ "$MODE" = "reel-test" ]; then python3 scripts/reel.py --build --force; else python3 scripts/reel.py --build; fi
           git config user.name "github-actions[bot]"
