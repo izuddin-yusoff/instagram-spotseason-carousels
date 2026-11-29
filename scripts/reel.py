@@ -182,42 +182,58 @@ def build(key, out):
             shoot(browser, h, p, size, size)
             deco.append((p, size, x, y, kind))
 
-        inputs = ["-f", "lavfi", "-i", f"color=c={bg}:s={W}x{H}:r=30:d={total}"]
-        for p, *_ in deco:
-            inputs += ["-loop", "1", "-framerate", "30", "-t", f"{total}", "-i", str(p)]
-        for p in layers:
-            inputs += ["-loop", "1", "-framerate", "30", "-t", f"{total}", "-i", str(p)]
-        inputs += ["-f", "lavfi", "-t", f"{total}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
-
-        f, last = [], "0:v"
-        for i, (p, size, x, y, kind) in enumerate(deco):
-            idx = 1 + i
-            sign = -1 if kind.endswith("back") else 1
-            if kind.startswith("spin"):   # slow turn, about one full turn a minute, plus a small drift
-                f.append(f"[{idx}:v]format=rgba,rotate=a={sign}*t*2*PI/60:c=none:ow={size}:oh={size}[d{i}]")
-            else:                         # circles: gentle breathing
-                f.append(f"[{idx}:v]format=rgba,scale=w='{size}*(1+0.06*sin(2*PI*t/9))':h=-1:eval=frame[d{i}]")
-            ox = f"{x}+{sign}*36*sin(2*PI*t/13)"
-            oy = f"{y}+{sign}*48*sin(2*PI*t/11+1)"
-            f.append(f"[{last}][d{i}]overlay=x='{ox}':y='{oy}':eval=frame[b{i}]")
-            last = f"b{i}"
-        base = 1 + len(deco)
+        # Every frame is drawn here, with sub-pixel motion, so slow movement stays smooth.
+        import math
+        from PIL import Image
+        fps = 30
+        frames = int(round(total * fps))
+        bg_rgb = tuple(int(bg[i:i + 2], 16) for i in (1, 3, 5))
+        shape_imgs = [(Image.open(p).convert("RGBA"), size, x, y, kind) for p, size, x, y, kind in deco]
+        text_imgs = [Image.open(p).convert("RGBA") for p in layers]
+        text_alpha = [im.getchannel("A") for im in text_imgs]
         starts = [0.0]
         for d in STEPS[:-1]:
             starts.append(starts[-1] + d)
-        for k, t0 in enumerate(starts):
-            fade = f"fade=t=in:st={t0}:d={FADE}:alpha=1" if t0 > 0 else "null"
-            f.append(f"[{base + k}:v]format=rgba,{fade}[l{k}]")
-            f.append(f"[{last}][l{k}]overlay=0:0[o{k}]")
-            last = f"o{k}"
-        f.append(f"[{last}]fps=30,format=yuv420p[v]")
-        audio = base + len(layers)
         out.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + inputs +
-                       ["-filter_complex", ";".join(f), "-map", "[v]", "-map", f"{audio}:a",
-                        "-t", f"{total}", "-c:v", "libx264", "-profile:v", "high", "-preset", "medium",
-                        "-crf", "20", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)],
-                       check=True)
+        ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error",
+                               "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps), "-i", "-",
+                               "-f", "lavfi", "-t", f"{total}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                               "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-profile:v", "high",
+                               "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                               "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", str(out)],
+                              stdin=subprocess.PIPE)
+        for fr in range(frames):
+            t = fr / fps
+            canvas = Image.new("RGBA", (W, H), bg_rgb + (255,))
+            for im, size, x, y, kind in shape_imgs:
+                sign = -1 if kind.endswith("back") else 1
+                angle = sign * t * 2 * math.pi / 60 if kind.startswith("spin") else 0.0
+                scale = 1.0 if kind.startswith("spin") else 1 + 0.06 * math.sin(2 * math.pi * t / 9)
+                cx_out = x + size / 2 + sign * 36 * math.sin(2 * math.pi * t / 13)
+                cy_out = y + size / 2 + sign * 48 * math.sin(2 * math.pi * t / 11 + 1)
+                box = int(size * 1.5) + 4                    # area the moved shape can cover
+                ox, oy = int(math.floor(cx_out - box / 2)), int(math.floor(cy_out - box / 2))
+                lx, ly = cx_out - ox, cy_out - oy           # shape centre inside that area (fractional)
+                ca, sa = math.cos(angle), math.sin(angle)
+                a, b = ca / scale, sa / scale
+                d, e = -sa / scale, ca / scale
+                c0 = size / 2 - a * lx - b * ly
+                f0 = size / 2 - d * lx - e * ly
+                moved = im.transform((box, box), Image.AFFINE, (a, b, c0, d, e, f0), resample=Image.BICUBIC)
+                canvas.alpha_composite(moved, (ox, oy)) if ox >= 0 and oy >= 0 else canvas.paste(
+                    moved, (ox, oy), moved)
+            for im, alpha, t0 in zip(text_imgs, text_alpha, starts):
+                k = 1.0 if t0 == 0 else max(0.0, min(1.0, (t - t0) / FADE))
+                if k <= 0:
+                    continue
+                if k < 1:
+                    im = im.copy()
+                    im.putalpha(alpha.point(lambda v, k=k: int(v * k)))
+                canvas.alpha_composite(im)
+            ff.stdin.write(canvas.convert("RGB").tobytes())
+        ff.stdin.close()
+        if ff.wait() != 0:
+            raise P.PublishError("ffmpeg could not make the reel")
     return total
 
 
