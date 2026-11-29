@@ -1,103 +1,214 @@
 #!/usr/bin/env python3
-"""Turn an already-posted carousel into a vertical reel and post it.
+"""Short text reels made from already-approved carousels.
 
-One reel per US Eastern day, made from the oldest posted carousel that has no
-reel yet. The content was approved when the carousel was approved.
+Each reel is ONE idea from a posted carousel: the carousel's hook, one tip,
+and the line to try, appearing one at a time in big type (about 10 seconds,
+readable with the sound off). One reel per US Eastern day.
 
-  python3 scripts/reel.py --build      make reels/<id>.mp4 for the next carousel (if due today)
-  python3 scripts/reel.py --publish    post the reel built above, record it in state.json
-  python3 scripts/reel.py --test       create (but do not publish) an Instagram container
-  python3 scripts/reel.py --sample ID  build reels/ID.mp4 only, for review
+  python3 scripts/reel.py --build            make today's reel (only inside a posting slot)
+  python3 scripts/reel.py --publish          post it and record it in state.json
+  python3 scripts/reel.py --build --force    build even outside a slot (tests)
+  python3 scripts/reel.py --test             have Instagram process it, but do not publish
+  python3 scripts/reel.py --sample KEY       build reels/samples/KEY.mp4 only (KEY = <carousel-id>#<tip number>)
+
+Frames are HTML pages rendered by headless Chrome (so the brand fonts load), then
+joined with ffmpeg. Needs Chrome, ffmpeg and Pillow.
 """
-import argparse, json, os, subprocess, sys, tempfile
+import argparse, html, json, os, re, shutil, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-import publish as P  # reuse api(), PublishError, state helpers
+import publish as P        # api(), PublishError, state helpers, due_slot()
+import build_slides as B   # brand colors, fonts, logo
 
 REELS = ROOT / "reels"
 NEXT = REELS / "next.txt"
+ARCHIVE = ROOT / "archive"
 ET = ZoneInfo("America/New_York")
-FIRST, MIDDLE, LAST, FADE = 3.0, 4.0, 3.5, 0.5   # seconds per slide, crossfade
+W, H = 1080, 1920
+STEPS = [2.2, 1.6, 4.2, 2.6]   # seconds each state stays (hook, +tip, +line, +close)
+FADE = 0.45
+SPOKEN = ("TRY SAYING", "TRY ASKING", "TRY TEXTING", "TRY WRITING")
+
+SRC = (ROOT / "scripts" / "build_slides.py").read_text(encoding="utf-8")
+FONT_LINK = re.search(r'<link rel="stylesheet" href="(https://fonts\.googleapis[^"]+)"', SRC).group(1)
+FONT_STYLE = (re.search(r"<style>\* \{\{ (font-variation-settings:[^}]+) \}\}</style>", SRC) or [None, ""])[1]
+BLOOM = hasattr(B, "bloom")   # @roundabloom's look
 
 
-def posted_folders():
-    return sorted(p for p in P.POSTED.iterdir() if p.is_dir() and (p / "01.jpg").exists())
+# ---------------------------------------------------------------- choosing
+
+def carousel(cid):
+    f = ARCHIVE / cid / "carousel.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
 
 
-def next_folder(state):
+def candidates():
+    """Every (carousel, tip) in posting order, spoken lines first within a carousel."""
+    out = []
+    for folder in sorted(p for p in P.POSTED.iterdir() if p.is_dir()):
+        c = carousel(folder.name)
+        if not c:
+            continue
+        tips = list(enumerate(c["points"], 1))
+        tips.sort(key=lambda t: 0 if t[1].get("panel_label") in SPOKEN else 1)
+        out += [f"{folder.name}#{n}" for n, _ in tips if _.get("panel")]
+    return out
+
+
+def next_key(state):
     done = set(state.get("reeled", []))
-    for f in posted_folders():
-        if f.name not in done:
-            return f
+    # One tip per carousel per round, so consecutive days use different carousels.
+    keys = candidates()
+    used_by = {}
+    for k in done:
+        cid = k.split("#")[0]
+        used_by[cid] = used_by.get(cid, 0) + 1
+    for rnd in range(0, 6):
+        for k in keys:
+            cid = k.split("#")[0]
+            if k not in done and used_by.get(cid, 0) == rnd:
+                return k
     return None
 
 
-def build(folder, out):
-    slides = sorted(folder.glob("[0-9][0-9].jpg"))
-    n = len(slides)
-    durs = [FIRST] + [MIDDLE] * (n - 2) + [LAST]
-    inputs, filters = [], []
+# ---------------------------------------------------------------- drawing
+
+def hook_of(c):
+    text = c["cover"]["headline"].replace("*", "")
+    return text.split(":")[0].strip() if ":" in text else text
+
+
+def page(c, tip, state):
+    """One frame. state 1..4 shows progressively more."""
+    e = html.escape
+    accent, ink, muted = B.DEEP, B.INK, B.MUTED
+    bg = B.BLUSH if BLOOM else B.CREAM
+    label_color = getattr(B, "SAGE_DARK", B.DEEP)
+    vis = lambda n: "1" if state >= n else "0"
+    if BLOOM:
+        decor = B.bloom(560, 0.12, "right: -200px; top: 120px") + B.bloom(440, 0.12, "left: -170px; bottom: 260px")
+        panel_radius = "60px 60px 60px 16px"
+    else:
+        decor = B.circle(B.ROSE, 0.16, 560, "right: -220px; top: 140px") + B.circle(B.AMBER, 0.28, 460, "left: -180px; bottom: 300px")
+        panel_radius = "32px"
+    close = c.get("close", {}).get("save") or "More at the link in bio."
+    return f"""<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="{FONT_LINK}">
+<style>
+* {{ box-sizing: border-box; {FONT_STYLE} }}
+html, body {{ margin: 0; width: {W}px; height: {H}px; background: {bg}; overflow: hidden; }}
+body {{ position: relative; font-family: {B.SANS}; color: {ink}; }}
+.wrap {{ position: absolute; left: 96px; right: 150px; top: 300px; }}
+.tag {{ font-size: 30px; font-weight: 700; letter-spacing: 5px; color: {label_color}; }}
+.hook {{ margin: 26px 0 0; font-family: {B.SERIF}; font-weight: 700; font-size: 92px; line-height: 1.06; letter-spacing: -1px; text-wrap: balance; }}
+.tip {{ margin-top: 70px; font-family: {B.SERIF}; font-weight: 700; font-size: 62px; line-height: 1.12; color: {accent}; text-wrap: balance; }}
+.panel {{ margin-top: 44px; background: #FFFFFF; border-radius: {panel_radius}; padding: 44px 52px; }}
+.plabel {{ font-size: 28px; font-weight: 700; letter-spacing: 4px; color: {label_color}; }}
+.pline {{ margin-top: 16px; font-family: {B.SERIF}; font-weight: 700; font-size: 58px; line-height: 1.25; }}
+.close {{ position: absolute; left: 96px; right: 150px; bottom: 470px; display: flex; align-items: center; gap: 22px; }}
+.close b {{ font-size: 40px; }} .close span {{ display: block; font-size: 30px; color: {muted}; margin-top: 4px; }}
+</style></head><body>{decor}
+<div class="wrap">
+  <div class="tag">{e(c["label"])}</div>
+  <h1 class="hook">{e(hook_of(c))}</h1>
+  <div class="tip" style="opacity: {vis(2)}">{e(tip["heading"])}</div>
+  <div class="panel" style="opacity: {vis(3)}"><div class="plabel">{e(tip.get("panel_label", "TRY THIS"))}</div>
+  <div class="pline">{e(tip["panel"])}</div></div>
+</div>
+<div class="close" style="opacity: {vis(4)}">{B.flower(True)}<div><b>{e(close)}</b><span>{e(B.HANDLE)}</span></div></div>
+</body></html>"""
+
+
+def chrome():
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        if shutil.which(name):
+            return shutil.which(name)
+    raise P.PublishError("Chrome was not found")
+
+
+def shoot(browser, html_path, png_path):
     from PIL import Image
-    for i, (s, d) in enumerate(zip(slides, durs)):
-        inputs += ["-loop", "1", "-t", f"{d + FADE}", "-i", str(s)]
-        with Image.open(s) as im:
-            im = im.convert("RGB").resize((1080, 1350))
-            pad = "#%02X%02X%02X" % im.getpixel((4, 4))
-        # Hide "Swipe ->" and the small arrow (bottom right): a reel moves on by itself.
-        hide = "" if i == n - 1 else "delogo=x=770:y=1190:w=290:h=100,"
-        filters.append(
-            f"[{i}:v]scale=1080:1350,{hide}pad=1080:1920:0:285:color={pad},"
-            f"setsar=1,fps=30,format=yuv420p[v{i}]"
-        )
-    chain, offset, prev = [], 0.0, "v0"
-    for i in range(1, n):
-        offset += durs[i - 1]
-        chain.append(f"[{prev}][v{i}]xfade=transition=fade:duration={FADE}:offset={offset:.2f}[x{i}]")
-        prev = f"x{i}"
-    total = sum(durs) + FADE
-    cmd = (["ffmpeg", "-y", "-loglevel", "error"] + inputs +
-           ["-f", "lavfi", "-t", f"{total}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-            "-filter_complex", ";".join(filters + chain),
-            "-map", f"[{prev}]", "-map", f"{n}:a",
-            "-c:v", "libx264", "-profile:v", "high", "-preset", "medium", "-crf", "21",
-            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest",
-            "-movflags", "+faststart", str(out)])
-    subprocess.run(cmd, check=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = Path(tmp) / "shot.png"
+        subprocess.run([browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+                        "--force-device-scale-factor=1", f"--window-size={W},{H + 250}",
+                        "--virtual-time-budget=10000", f"--user-data-dir={tmp}/p",
+                        f"--screenshot={raw}", html_path.as_uri()],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        with Image.open(raw) as im:
+            im.convert("RGB").crop((0, 0, W, H)).save(png_path)
+
+
+def build(key, out):
+    cid, n = key.split("#")
+    c = carousel(cid)
+    tip = c["points"][int(n) - 1]
+    browser = chrome()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        frames = []
+        for s in range(1, 5):
+            h, p = tmp / f"f{s}.html", tmp / f"f{s}.png"
+            h.write_text(page(c, tip, s), encoding="utf-8")
+            shoot(browser, h, p)
+            frames.append(p)
+        inputs, chain, prev, offset = [], [], "0:v", 0.0
+        for i, (f, d) in enumerate(zip(frames, STEPS)):
+            inputs += ["-loop", "1", "-t", f"{d + FADE}", "-i", str(f)]
+        for i in range(1, 4):
+            offset += STEPS[i - 1]
+            chain.append(f"[{prev}][{i}:v]xfade=transition=fade:duration={FADE}:offset={offset:.2f}[x{i}]")
+            prev = f"x{i}"
+        total = sum(STEPS) + FADE
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + inputs +
+                       ["-f", "lavfi", "-t", f"{total}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                        "-filter_complex", ";".join(chain) + f";[{prev}]fps=30,format=yuv420p[v]",
+                        "-map", "[v]", "-map", "4:a", "-c:v", "libx264", "-profile:v", "high",
+                        "-preset", "medium", "-crf", "20", "-c:a", "aac", "-b:a", "128k", "-shortest",
+                        "-movflags", "+faststart", str(out)], check=True)
     return total
 
 
-def caption_for(folder):
-    cap = folder / "caption.txt"
-    return cap.read_text(encoding="utf-8").strip() if cap.exists() else ""
+def mp4_for(key):
+    return REELS / (key.replace("#", "-tip") + ".mp4")
 
+
+def caption_for(key):
+    cid, n = key.split("#")
+    c = carousel(cid)
+    tip = c["points"][int(n) - 1]
+    first = f"{hook_of(c)}: {tip['heading'].rstrip('.')}."
+    cap = (P.POSTED / cid / "caption.txt")
+    rest = cap.read_text(encoding="utf-8").strip() if cap.exists() else ""
+    return first + "\n\n" + rest
+
+
+# ---------------------------------------------------------------- posting
 
 def video_url(path):
     repo = os.environ["GITHUB_REPOSITORY"]
-    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True,
-                         text=True, check=True).stdout.strip()
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
     return f"https://raw.githubusercontent.com/{repo}/{sha}/{path.relative_to(ROOT).as_posix()}"
 
 
-def make_container(folder, mp4, token, user_id):
+def make_container(key, token, user_id):
     made = P.api("POST", f"{user_id}/media", token, {
-        "media_type": "REELS",
-        "video_url": video_url(mp4),
-        "caption": caption_for(folder),
-        "share_to_feed": "false",
+        "media_type": "REELS", "video_url": video_url(mp4_for(key)),
+        "caption": caption_for(key), "share_to_feed": "false",
     })
     cid = made["id"]
-    for _ in range(36):  # up to 6 minutes
+    for _ in range(36):
         st = P.api("GET", cid, token, {"fields": "status_code,status"})
-        code = st.get("status_code")
-        if code == "FINISHED":
+        if st.get("status_code") == "FINISHED":
             return cid
-        if code in ("ERROR", "EXPIRED"):
+        if st.get("status_code") in ("ERROR", "EXPIRED"):
             raise P.PublishError(f"Instagram could not process the reel ({st.get('status')})")
-        import time; time.sleep(10)
+        time.sleep(10)
     raise P.PublishError("Instagram took too long to process the reel")
 
 
@@ -108,55 +219,50 @@ def main():
     g.add_argument("--publish", action="store_true")
     g.add_argument("--test", action="store_true")
     g.add_argument("--sample")
-    ap.add_argument("--force", action="store_true", help="build even outside a slot (for tests)")
+    ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
     REELS.mkdir(exist_ok=True)
     state = P.read_state()
-    today = datetime.now(timezone.utc).astimezone(ET).date().isoformat()
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(ET).date().isoformat()
 
     if a.sample:
-        out = REELS / f"{a.sample}.mp4"
-        print(f"built {out} ({build(P.POSTED / a.sample, out):.1f}s)")
+        out = REELS / "samples" / (a.sample.replace("#", "-tip") + ".mp4")
+        print(f"built {out.relative_to(ROOT)} ({build(a.sample, out):.1f}s)")
         return 0
 
-    if a.build or a.test:
-        if a.build and not a.force and (ROOT / "REELS_PAUSED").exists():
-            print("Reels are paused (REELS_PAUSED file). No reel built.")
-            NEXT.unlink(missing_ok=True)
+    if a.build:
+        if not a.force:
+            if (ROOT / "REELS_PAUSED").exists():
+                print("Reels are paused (REELS_PAUSED file). No reel built.")
+                return 0
+            if P.due_slot(now) is None:
+                print("No posting slot is open right now. No reel built.")
+                return 0
+            if state.get("last_reel_date") == today:
+                print(f"A reel was already posted today ({today}, US Eastern).")
+                return 0
+        key = next_key(state)
+        if key is None:
+            print("Every tip already has a reel. Nothing to build.")
             return 0
-        if a.build and not a.force and P.due_slot(datetime.now(timezone.utc)) is None:
-            print("No posting slot is open right now. No reel built.")
-            NEXT.unlink(missing_ok=True)
-            return 0
-        if a.build and not a.force and state.get("last_reel_date") == today:
-            print(f"A reel was already posted today ({today}, US Eastern). Nothing to build.")
-            NEXT.unlink(missing_ok=True)
-            return 0
-        folder = next_folder(state)
-        if folder is None:
-            print("Every posted carousel already has a reel. Nothing to build.")
-            NEXT.unlink(missing_ok=True)
-            return 0
-        out = REELS / f"{folder.name}.mp4"
+        out = mp4_for(key)
         if not out.exists():
-            secs = build(folder, out)
-            print(f"Built reels/{out.name} ({secs:.1f}s) from posted/{folder.name}")
-        NEXT.write_text(folder.name + "\n")
-        if a.build:
-            return 0
+            print(f"Built {out.relative_to(ROOT)} ({build(key, out):.1f}s)")
+        NEXT.write_text(key + "\n")
+        return 0
 
-    name = NEXT.read_text().strip() if NEXT.exists() else ""
-    if not name:
+    key = NEXT.read_text().strip() if NEXT.exists() else ""
+    if not key:
         print("No reel is waiting. Nothing posted.")
         return 0
-    folder, mp4 = P.POSTED / name, REELS / f"{name}.mp4"
     token = os.environ.get("IG_ACCESS_TOKEN", "").strip()
     user_id = os.environ.get("IG_USER_ID", "").strip()
     if not token or not user_id.isdigit():
         raise P.PublishError("IG_ACCESS_TOKEN or IG_USER_ID is missing")
-    cid = make_container(folder, mp4, token, user_id)
+    cid = make_container(key, token, user_id)
     if a.test:
-        print(f"Test OK: Instagram processed the reel (container {cid}). Not published.")
+        print(f"Test OK: Instagram processed the reel for {key} (container {cid}). Not published.")
         NEXT.unlink(missing_ok=True)
         return 0
     pub = P.api("POST", f"{user_id}/media_publish", token, {"creation_id": cid})
@@ -165,14 +271,14 @@ def main():
         link = P.api("GET", pub["id"], token, {"fields": "permalink"}).get("permalink")
     except P.PublishError:
         pass
-    state.setdefault("reeled", []).append(name)
+    state.setdefault("reeled", []).append(key)
     state["last_reel_date"] = today
     P.write_state(state)
-    (REELS / f"{name}.json").write_text(json.dumps({
+    (REELS / (key.replace("#", "-tip") + ".json")).write_text(json.dumps({
         "media_id": pub["id"], "permalink": link,
-        "posted_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, indent=2) + "\n")
+        "posted_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ")}, indent=2) + "\n")
     NEXT.unlink(missing_ok=True)
-    print(f"Posted reel for {name}" + (f": {link}" if link else ""))
+    print(f"Posted reel {key}" + (f": {link}" if link else ""))
     return 0
 
 
