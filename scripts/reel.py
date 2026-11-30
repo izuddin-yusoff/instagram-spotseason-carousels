@@ -61,6 +61,9 @@ def candidates():
 
 def next_key(state):
     done = set(state.get("reeled", []))
+    hand = REELS / "hand.json"   # tips already used for hand-posted reels
+    if hand.exists():
+        done |= set(json.loads(hand.read_text(encoding="utf-8")))
     # One tip per carousel per round, so consecutive days use different carousels.
     keys = candidates()
     used_by = {}
@@ -282,6 +285,7 @@ def main():
     g.add_argument("--publish", action="store_true")
     g.add_argument("--test", action="store_true")
     g.add_argument("--sample")
+    g.add_argument("--hand", help="space-separated keys: build reels/hand/*.mp4 for hand-posting")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
     REELS.mkdir(exist_ok=True)
@@ -289,6 +293,16 @@ def main():
     now = datetime.now(timezone.utc)
     today = now.astimezone(ET).date().isoformat()
 
+    if a.hand:
+        hand = REELS / "hand.json"
+        used = json.loads(hand.read_text(encoding="utf-8")) if hand.exists() else []
+        for key in a.hand.split():
+            out = REELS / "hand" / (key.replace("#", "-tip") + ".mp4")
+            print(f"built {out.relative_to(ROOT)} ({build(key, out):.1f}s)")
+            if key not in used:
+                used.append(key)
+        hand.write_text(json.dumps(used, indent=2) + "\n", encoding="utf-8")
+        return
     if a.sample:
         out = REELS / "samples" / (a.sample.replace("#", "-tip") + ".mp4")
         print(f"built {out.relative_to(ROOT)} ({build(a.sample, out):.1f}s)")
