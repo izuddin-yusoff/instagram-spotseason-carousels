@@ -3,7 +3,7 @@
 
 Each reel is ONE idea from a posted carousel: the carousel's hook, one tip,
 and the line to try, appearing one at a time in big type (about 10 seconds,
-readable with the sound off). One reel per US Eastern day.
+readable with the sound off). One reel per posting slot (two a day).
 
   python3 scripts/reel.py --build            make today's reel (only inside a posting slot)
   python3 scripts/reel.py --publish          post it and record it in state.json
@@ -316,8 +316,8 @@ def main():
             if P.due_slot(now) is None:
                 print("No posting slot is open right now. No reel built.")
                 return 0
-            if state.get("last_reel_date") == today:
-                print(f"A reel was already posted today ({today}, US Eastern).")
+            if state.get("last_reel_slot") == P.due_slot(now):
+                print(f"A reel was already posted in this slot ({P.due_slot(now)}, US Eastern).")
                 return 0
         key = next_key(state)
         if key is None:
@@ -350,6 +350,9 @@ def main():
         pass
     state.setdefault("reeled", []).append(key)
     state["last_reel_date"] = today
+    slot = P.due_slot(now)
+    if slot is not None:
+        state["last_reel_slot"] = slot
     P.write_state(state)
     (REELS / (key.replace("#", "-tip") + ".json")).write_text(json.dumps({
         "media_id": pub["id"], "permalink": link,
